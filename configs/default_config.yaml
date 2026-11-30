@@ -38,14 +38,18 @@ featurizers:
   clip:
     model: ViT-B-32-quickgelu
     pretrained: openai
+    score: cos_diff     # cos_diff = cos(target) - cos(neutral); softmax = P(target). Same ranking.
 
 run:
   models: [ffhq]
   featurizers: [clip]   # which entries of `featurizers` to use
   prompts_file: configs/prompts.yaml  # CLIP attribute prompts file
   n_latents: 5000     # W vectors to sample and save
+  n_test: 50          # held-out W vectors for the edit experiments (w_test.npy)
+  test_seed: 1        # must differ from seed, so the test faces are not in w.npy
+  chunk_size: 500     # embeddings are saved every chunk_size latents; an interrupted run resumes
   n_images: 16        # how many of them to render and save as PNG
   seed: 0
-  psi: 1.0
+  psi: 0.7           # truncation; use the same value for every run you compare
   device: null        # null = cuda if available, else cpu
   save_grid: true

@@ -9,8 +9,11 @@ outputs/<model_name>/
 ├── images/              PNGs of the first run.n_images latents
 ├── grid.png             thumbnail grid of those images
 ├── w.npy                [n_latents, w_dim] sampled W vectors
+├── w_test.npy           [n_test, w_dim] held-out W vectors from run.test_seed
+├── w_avg.npy            [w_dim] average W (the truncation centre)
 ├── embeddings.npy       [n_latents, D] L2-normalized CLIP image embeddings
-├── attribute_scores.json  prompts + P(target) per latent, per attribute
+├── embedding_chunks/    the same embeddings, saved every run.chunk_size latents (used to resume)
+├── attribute_scores.json  prompts, score per latent and attribute, raw cosines
 └── config_used.yaml     the exact config that produced the run
 ```
 
@@ -23,7 +26,13 @@ Row `k` of `embeddings.npy` and every score list corresponds to `w[k]`.
 1. `sample_w` draws z with the given seed, maps it to W with truncation `psi`.
 2. `synthesize` renders uint8 HxWx3 images.
 3. `ClipFeaturizer` encodes the images (batched) and caches the text features.
-4. For each `[target, neutral]` prompt pair, `P(target)` is a softmax over the two cosine similarities, scaled by CLIP's `logit_scale`.
+4. For each `[target, neutral]` prompt pair, the score is set by `featurizers.clip.score`:
+   - `cos_diff` (default): `cos(image, target) - cos(image, neutral)`
+   - `softmax`: `P(target)`, a softmax over the two cosines scaled by CLIP's `logit_scale`
+
+   Both rank the images the same way. The raw cosines are saved as well, so the other score can be computed later without re-running CLIP.
+
+If a run is interrupted (for example a Colab disconnect), run the same command again: finished chunks in `embedding_chunks/` are reused. The run stops with an error if those chunks come from different settings (seed, psi, n_latents, chunk size or CLIP model).
 
 ---
 
@@ -220,7 +229,7 @@ This section is a summary, not legal advice.
 StyleGAN2-ADA could not compile its custom CUDA kernels and fell back to slower reference ops. Outputs are still correct. To silence it, set `custom_ops.verbosity = "none"` after importing `torch_utils.custom_ops` in the generator wrapper. To fix the build, install `ninja`, make sure `nvcc` matches `torch.version.cuda`, and have a host C++ compiler. On recent PyTorch or newer GPUs the original repo often fails regardless, and a torch 2.x fork helps.
 
 **Out of GPU memory**
-Lower `CHUNK` in the CLI (default 8) or `batch` in `synthesize`.
+Lower `RENDER_BATCH` in the CLI (default 8) or `batch` in `synthesize`.
 
 **`.mapping(z, None, ...)` fails**
 The pickle is a conditional model (`G.c_dim > 0`). The wrapper currently passes no class label, so it supports unconditional models such as FFHQ.

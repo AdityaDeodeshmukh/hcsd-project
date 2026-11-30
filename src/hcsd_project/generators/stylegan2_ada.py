@@ -27,6 +27,7 @@ class StyleGAN2ADA:
             G = legacy.load_network_pkl(f)["G_ema"]
         self.G = G.eval().requires_grad_(False).to(self.device)
         self.z_dim, self.w_dim, self.num_ws = G.z_dim, G.w_dim, G.num_ws
+        self.w_avg = self.G.mapping.w_avg   # [w_dim], the centre that truncation pulls towards
 
     @classmethod
     def from_config(cls, cfg, name):
