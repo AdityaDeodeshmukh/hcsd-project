@@ -3,10 +3,12 @@ import numpy as np
 import open_clip
 import torch
 
+from hcsd_project.featurizers.base import Featurizer, l2_normalize
+
 SCORES = ("cos_diff", "softmax")
 
 
-class ClipFeaturizer:
+class ClipFeaturizer(Featurizer):
     @classmethod
     def from_config(cls, cfg, name):
         m = cfg["featurizers"][name]
@@ -45,8 +47,7 @@ class ClipFeaturizer:
         batch = torch.stack([
             self.preprocess(Image.fromarray(img).convert("RGB")) for img in images
         ]).to(self.device)
-        feat = self.model.encode_image(batch)
-        return feat / feat.norm(dim=-1, keepdim=True)
+        return l2_normalize(self.model.encode_image(batch))
 
     @torch.no_grad()
     def encode_texts(self, texts: list[str]) -> torch.Tensor:
@@ -54,8 +55,7 @@ class ClipFeaturizer:
         missing = [t for t in dict.fromkeys(texts) if t not in self._text_cache]
         if missing:
             tokens = self.tokenizer(missing).to(self.device)
-            feat = self.model.encode_text(tokens)
-            feat = feat / feat.norm(dim=-1, keepdim=True)
+            feat = l2_normalize(self.model.encode_text(tokens))
             for t, f in zip(missing, feat):
                 self._text_cache[t] = f
         return torch.stack([self._text_cache[t] for t in texts])
