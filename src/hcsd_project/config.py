@@ -55,5 +55,5 @@ def load_text_prompts(prompts_file: str | None = None):
     """
     if prompts_file is None:
         prompts_file = "configs/prompts.yaml"
-    with open(prompts_file) as f:
+    with open(resolve(prompts_file)) as f:   # relative to the repo root, not the working directory
         return yaml.safe_load(f)

@@ -4,6 +4,8 @@
 clip:
   # Attribute prompt pairs for CLIP featurizer: [[target, reference], ...]
   attribute_prompt_list:
-    - ["photo of a face of a person who is smiling", "photo of a face of a person with a neutral expression"]
-    - ["photo of a person wearing glasses", "photo of a person without glasses"]
-    - ["photo of a person with dark hair", "photo of a person with light hair"]
+    - ["a photo of a smiling person", "a photo of a person with a neutral expression"]
+    - ["a photo of a person wearing eyeglasses", "a photo of a person without eyeglasses"]
+    - ["a photo of a person with an open mouth", "a photo of a person with a closed mouth"]
+    - ["a photo of a person with bangs", "a photo of a person without bangs"]
+    - ["a photo of a person wearing a hat", "a photo of a person without a hat"]

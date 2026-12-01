@@ -11,7 +11,19 @@ from hcsd_project.config import load_config, resolve
 from hcsd_project.featurizers import load_featurizer
 from hcsd_project.generators import load_generator
 
-CHUNK = 8   # images rendered at once; keeps memory flat for large n_images
+RENDER_BATCH = 8   # images rendered at once; keeps GPU memory flat
+
+
+def prepare_chunk_dir(chunk_dir, meta):
+    """Reuse saved embedding chunks only if they come from the same latents and featurizer."""
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    meta_path = chunk_dir / "meta.json"
+    if meta_path.exists() and json.loads(meta_path.read_text()) != meta:
+        raise RuntimeError(
+            f"{chunk_dir} holds embeddings from a different run "
+            f"({meta_path.read_text().strip()}). Delete that folder or use another outputs_dir."
+        )
+    meta_path.write_text(json.dumps(meta, indent=2))
 
 
 def run_model(cfg, name):
@@ -39,26 +51,58 @@ def run_model(cfg, name):
         except FileNotFoundError:
             pass  # prompts file not found, use defaults
 
+    n_lat = r["n_latents"]
+    n_save = min(r["n_images"], n_lat)   # PNGs/thumbnails only for the first n_save
+    chunk = r.get("chunk_size", 500)     # embeddings are written every `chunk` latents
+    chunk_dir = out / "embedding_chunks"
+    if featurizer is not None:
+        prepare_chunk_dir(chunk_dir, {
+            "n_latents": n_lat, "seed": r["seed"], "psi": r["psi"], "chunk_size": chunk,
+            "featurizer": {k: v for k, v in cfg["featurizers"][next(iter(cfg["featurizers"]))].items()
+                           if k in ("model", "pretrained")},   # the score method does not change embeddings
+        })
+
     w = gen.sample_w(r["n_latents"], r["seed"], r["psi"])
     np.save(out / "w.npy", w.cpu().numpy())
+    np.save(out / "w_avg.npy", gen.w_avg.cpu().numpy())
 
-    n_lat = len(w)
-    n_save = min(r["n_images"], n_lat)   # PNGs/thumbnails only for the first n_save
+    # Held-out faces for the edit experiments, from their own seed so they are not in w.npy.
+    if r.get("n_test"):
+        if r["test_seed"] == r["seed"]:
+            raise ValueError("run.test_seed must differ from run.seed, or the test faces are also in w.npy")
+        np.save(out / "w_test.npy", gen.sample_w(r["n_test"], r["test_seed"], r["psi"]).cpu().numpy())
+
     thumbs = []
     embedding_chunks = []
 
-    for start in tqdm(range(0, n_lat, CHUNK), desc=f"[{name}] generating", unit="chunk"):
-        imgs = gen.synthesize(w[start:start + CHUNK]).numpy()
+    for start in tqdm(range(0, n_lat, chunk), desc=f"[{name}] generating", unit="chunk"):
+        stop = min(start + chunk, n_lat)
+        chunk_path = chunk_dir / f"{start:06d}.npy"
 
-        for i, im in enumerate(imgs, start):
-            if i < n_save:
-                pil = Image.fromarray(im)
-                pil.save(out / "images" / f"{i:06d}.png")
-                thumbs.append(np.asarray(pil.resize((256, 256))))
+        # Finished in an earlier, interrupted run: reuse it, so a crash loses at most one chunk.
+        if featurizer is not None and chunk_path.exists():
+            embedding_chunks.append(np.load(chunk_path))
+            for i in range(start, min(stop, n_save)):
+                thumbs.append(np.asarray(Image.open(out / "images" / f"{i:06d}.png").resize((256, 256))))
+            continue
 
-        # One batched CLIP forward pass per chunk, for every latent
+        feats = []
+        for b in range(start, stop, RENDER_BATCH):
+            imgs = gen.synthesize(w[b:min(b + RENDER_BATCH, stop)]).numpy()
+
+            for i, im in enumerate(imgs, b):
+                if i < n_save:
+                    pil = Image.fromarray(im)
+                    pil.save(out / "images" / f"{i:06d}.png")
+                    thumbs.append(np.asarray(pil.resize((256, 256))))
+
+            # One batched CLIP forward pass per render batch
+            if featurizer is not None:
+                feats.append(featurizer.encode_images(list(imgs)).cpu().numpy())
+
         if featurizer is not None:
-            embedding_chunks.append(featurizer.encode_images(list(imgs)).cpu().numpy())
+            embedding_chunks.append(np.vstack(feats))
+            np.save(chunk_path, embedding_chunks[-1])
 
     if r.get("save_grid", True) and thumbs:
         cols = min(8, len(thumbs))
@@ -79,7 +123,9 @@ def run_model(cfg, name):
         with open(out / "attribute_scores.json", "w") as f:
             json.dump({
                 "prompts": featurizer.attribute_prompt_list,
+                "score": featurizer.score,
                 "scores": scores,
+                "cosines": featurizer.compute_attribute_cosines(all_embeddings),
             }, f, indent=2)
 
         print(f"[{name}] saved embeddings {all_embeddings.shape} and {len(scores)} attribute score(s)")
