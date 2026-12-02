@@ -12,4 +12,4 @@ clip:
 
   confound_prompt_list:
     - ["a photo of a woman", "a photo of a man"]
-    - ["a photo of a young person", "a photo of an old person"]
+    - ["a photo of a young adult", "a photo of an elderly person"]
