@@ -9,3 +9,7 @@ clip:
     - ["a photo of a person with an open mouth", "a photo of a person with a closed mouth"]
     - ["a photo of a person with bangs", "a photo of a person without bangs"]
     - ["a photo of a person wearing a hat", "a photo of a person without a hat"]
+
+  confound_prompt_list:
+    - ["a photo of a woman", "a photo of a man"]
+    - ["a photo of a young person", "a photo of an old person"]

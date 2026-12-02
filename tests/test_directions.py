@@ -1,6 +1,8 @@
 """Direction fitting and W+ editing on synthetic data. No model weights needed."""
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -9,7 +11,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from hcsd_project.directions import edit_wplus, mean_diff_direction
+from hcsd_project.directions import edit_wplus, fit_directions, mean_diff_direction, orthogonalize
 
 
 class DirectionTests(unittest.TestCase):
@@ -27,6 +29,42 @@ class DirectionTests(unittest.TestCase):
     def test_rejects_length_mismatch(self) -> None:
         with self.assertRaises(ValueError):
             mean_diff_direction(np.zeros((5, 4)), np.zeros(4))
+
+    def test_orthogonalize_removes_confound(self) -> None:
+        d = np.array([1.0, 1.0, 0.0])
+        g = np.array([[0.0, 1.0, 0.0]])
+        d_hat, kept = orthogonalize(d, g)
+        self.assertTrue(np.allclose(d_hat, [1.0, 0.0, 0.0], atol=1e-6))
+        self.assertAlmostEqual(kept, 1 / np.sqrt(2), places=5)
+
+    def test_fit_removes_confound_from_attribute(self) -> None:
+        rng = np.random.RandomState(1)
+        w = rng.randn(4000, 8).astype(np.float32)
+        attr = w[:, 0] + w[:, 1]     # attribute score leaks the confound on axis 1
+        gender = w[:, 1]
+        with tempfile.TemporaryDirectory() as tmp:
+            np.save(Path(tmp) / "w.npy", w)
+            (Path(tmp) / "attribute_scores.json").write_text(json.dumps({
+                "prompts": [["attr", "not attr"]], "score": "cos_diff", "scores": {"attr": attr.tolist()},
+            }))
+            res = fit_directions(tmp, confound_scores={"gender": gender})
+        raw, clean = res["directions_raw"][0], res["directions"][0]
+        self.assertGreater(abs(float(raw[1])), 0.5)        # raw direction mixes in the confound
+        self.assertLess(abs(float(clean[1])), 0.05)        # cleaned one does not
+        self.assertGreater(float(clean[0]), 0.95)
+        self.assertEqual(list(res["confound_names"]), ["gender"])
+
+    def test_fit_without_confounds_keeps_raw(self) -> None:
+        rng = np.random.RandomState(2)
+        w = rng.randn(500, 4).astype(np.float32)
+        with tempfile.TemporaryDirectory() as tmp:
+            np.save(Path(tmp) / "w.npy", w)
+            (Path(tmp) / "attribute_scores.json").write_text(json.dumps({
+                "prompts": [["a", "b"]], "scores": {"a": w[:, 2].tolist()},
+            }))
+            res = fit_directions(tmp)
+        self.assertTrue(np.allclose(res["directions"], res["directions_raw"]))
+        self.assertEqual(res["confound_directions"].shape, (0, 4))
 
     def test_edit_touches_only_chosen_layers(self) -> None:
         w = torch.zeros(2, 4)
