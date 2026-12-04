@@ -34,6 +34,14 @@ Row `k` of `embeddings.npy` and every score list corresponds to `w[k]`.
 
 If a run is interrupted (for example a Colab disconnect), run the same command again: finished chunks in `embedding_chunks/` are reused. The run stops with an error if those chunks come from different settings (seed, psi, n_latents, chunk size or CLIP model).
 
+`run.models` stays `[ffhq]` (StyleGAN2-ADA). StyleGAN3-R FFHQ is configured as `stylegan3_ffhq` and is selected explicitly:
+
+```bash
+hcsd-project --models stylegan3_ffhq
+```
+
+It uses the same `sample_w` / `synthesize` calls. It does not use the StyleGAN2 coarse / middle / fine layer groups.
+
 ---
 
 ## Requirements
@@ -41,8 +49,8 @@ If a run is interrupted (for example a Colab disconnect), run the same command a
 - Python 3.9+ (3.10+ recommended)
 - A GPU is strongly recommended. CPU works but is slow.
 - Python packages: `torch`, `torchvision`, `open_clip_torch`, `numpy`, `pillow`, `pyyaml`, `tqdm`
-- Optional: `ninja` and a CUDA toolkit matching `torch.version.cuda`, to compile StyleGAN2-ADA's fast CUDA kernels (see [Troubleshooting](#troubleshooting))
-- The StyleGAN2-ADA code is included in this repository (vendored); no separate clone is needed
+- Optional: `ninja` and a CUDA toolkit matching `torch.version.cuda`, to compile the StyleGAN CUDA kernels (see [Troubleshooting](#troubleshooting)). StyleGAN3 at 1024px needs those kernels; its reference ops do not fit on an 8 GB GPU.
+- The StyleGAN2-ADA and StyleGAN3 inference code is included in this repository (vendored); no separate clone is needed
 
 ---
 
@@ -226,7 +234,7 @@ This section is a summary, not legal advice.
 ## Troubleshooting
 
 **`Setting up PyTorch plugin "upfirdn2d_plugin"... Failed!`**
-StyleGAN2-ADA could not compile its custom CUDA kernels and fell back to slower reference ops. Outputs are still correct. To silence it, set `custom_ops.verbosity = "none"` after importing `torch_utils.custom_ops` in the generator wrapper. To fix the build, install `ninja`, make sure `nvcc` matches `torch.version.cuda`, and have a host C++ compiler. On recent PyTorch or newer GPUs the original repo often fails regardless, and a torch 2.x fork helps.
+StyleGAN2-ADA could not compile its custom CUDA kernels and fell back to slower reference ops. Those outputs are still correct. StyleGAN3 does the same fallback, but at 1024px the reference ops allocate several gigabytes per layer and can run out of GPU memory, so install `ninja` before a StyleGAN3 run. To silence the warning, set `custom_ops.verbosity = "none"` after importing `torch_utils.custom_ops` in the generator wrapper. To fix the build, install `ninja`, make sure `nvcc` matches `torch.version.cuda`, and have a host C++ compiler. On recent PyTorch or newer GPUs the original repo often fails regardless, and a torch 2.x fork helps.
 
 **Out of GPU memory**
 Lower `RENDER_BATCH` in the CLI (default 8) or `batch` in `synthesize`.

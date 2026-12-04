@@ -1,24 +1,19 @@
-import sys
 import warnings
-from pathlib import Path
 
 import numpy as np
 import torch
 
 from hcsd_project.config import resolve
+from hcsd_project.generators.vendor import activate_repo
 
 
 # Hide the "Failed to build CUDA kernels" warning (the reference ops are used instead).
 warnings.filterwarnings("ignore", message="Failed to build CUDA kernels")
-def _ensure_path(repo_dir):
-    p = str(repo_dir)
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
 
 class StyleGAN2ADA:
     def __init__(self, pkl, repo_dir, device=None):
-        _ensure_path(repo_dir)
+        activate_repo(repo_dir)
         import dnnlib, legacy  # noqa: E401
         from torch_utils import custom_ops
         custom_ops.verbosity = "none"      # no "Setting up PyTorch plugin ... Failed!

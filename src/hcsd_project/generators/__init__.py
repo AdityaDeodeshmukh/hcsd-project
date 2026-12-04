@@ -3,6 +3,7 @@ import importlib
 # type name in the config -> "module:Class". Imported lazily, so torch loads only when needed.
 REGISTRY = {
     "stylegan2_ada": "hcsd_project.generators.stylegan2_ada:StyleGAN2ADA",
+    "stylegan3": "hcsd_project.generators.stylegan3:StyleGAN3",
 }
 
 
