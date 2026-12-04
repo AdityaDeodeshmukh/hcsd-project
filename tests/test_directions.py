@@ -11,7 +11,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from hcsd_project.directions import edit_wplus, fit_directions, mean_diff_direction, orthogonalize
+from hcsd_project.directions import (edit_wplus, fit_directions, mean_diff_direction, orthogonalize, ridge_direction)
 
 
 class DirectionTests(unittest.TestCase):
@@ -65,6 +65,38 @@ class DirectionTests(unittest.TestCase):
             res = fit_directions(tmp)
         self.assertTrue(np.allclose(res["directions"], res["directions_raw"]))
         self.assertEqual(res["confound_directions"].shape, (0, 4))
+
+    def test_ridge_recovers_planted_direction(self) -> None:
+        rng = np.random.RandomState(3)
+        w = rng.randn(3000, 16)
+        scores = w[:, 5] + 0.1 * rng.randn(3000)
+        d_hat, sigma = ridge_direction(w, scores)
+        self.assertGreater(float(d_hat[5]), 0.99)
+        self.assertGreater(sigma, 0.0)
+
+    def test_ridge_separates_correlated_confound(self) -> None:
+        # Axis 0 is the attribute, axis 1 the confound, and they are correlated in the data
+        # (like bangs and young women in FFHQ). The mean difference mixes them, so removing
+        # the confound flips the attribute direction; the regression normal does not.
+        rng = np.random.RandomState(4)
+        n = 6000
+        base = rng.randn(n, 6)
+        base[:, 1] = 0.8 * base[:, 0] + 0.6 * base[:, 1]
+        attr, conf = base[:, 0], base[:, 1]
+        with tempfile.TemporaryDirectory() as tmp:
+            np.save(Path(tmp) / "w.npy", base.astype(np.float32))
+            (Path(tmp) / "attribute_scores.json").write_text(json.dumps({
+                "prompts": [["attr", "not attr"]], "scores": {"attr": attr.tolist()},
+            }))
+            ridge = fit_directions(tmp, confound_scores={"c": conf}, method="ridge")
+            mean = fit_directions(tmp, confound_scores={"c": conf}, method="mean_diff")
+        self.assertGreater(float(ridge["directions"][0][0]), 0.95)
+        self.assertLess(float(mean["directions"][0][1]), -0.5)   # pushed away from the confound
+        self.assertEqual(str(ridge["method"]), "ridge")
+
+    def test_fit_rejects_unknown_method(self) -> None:
+        with self.assertRaises(ValueError):
+            fit_directions(".", method="svm")
 
     def test_edit_touches_only_chosen_layers(self) -> None:
         w = torch.zeros(2, 4)
