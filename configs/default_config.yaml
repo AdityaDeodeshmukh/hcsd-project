@@ -17,7 +17,7 @@ weights:
     sha256: null
 
 models:
-  ffhq:
+  stylegan2-ffhq:
     type: stylegan2_ada
     repo: third_party/stylegan2_ada
     weights: stylegan2_ada_ffhq
@@ -25,11 +25,11 @@ models:
       coarse: [0, 4]
       middle: [4, 8]
       fine: [8, 18]
-  metfaces:
+  stylegan2-metfaces:
     type: stylegan2_ada
     repo: third_party/stylegan2_ada
     weights: stylegan2_ada_metfaces
-  afhqcat:
+  stylegan2-afhqcat:
     type: stylegan2_ada
     repo: third_party/stylegan2_ada
     weights: stylegan2_ada_afhqcat
@@ -40,7 +40,7 @@ featurizers:
     pretrained: openai
 
 run:
-  models: [ffhq]
+  models: [stylegan2-ffhq]
   featurizers: [clip]   # which entries of `featurizers` to use
   prompts_file: configs/prompts.yaml  # CLIP attribute prompts file
   n_latents: 5000     # W vectors to sample and save

@@ -2,17 +2,40 @@
 
 Sample latents from a StyleGAN2-ADA generator, embed the images with CLIP, and score them on text-defined attributes (for example *smiling* vs *neutral*). The scores can then be used to study or edit directions in W space.
 
-For each model in the config, a run writes:
+Every run is an **experiment**. All settings come from the config. The only thing you add is the experiment name (`-e/--experiment`), which defaults to a timestamp. A run writes:
 
 ```
-outputs/<model_name>/
-├── images/              PNGs of the first run.n_images latents
-├── grid.png             thumbnail grid of those images
-├── w.npy                [n_latents, w_dim] sampled W vectors
-├── embeddings.npy       [n_latents, D] L2-normalized CLIP image embeddings
-├── attribute_scores.json  prompts + P(target) per latent, per attribute
-└── config_used.yaml     the exact config that produced the run
+outputs/<experiment>/
+├── experiment.yaml          the experiment setup: name, status (running/completed/failed/interrupted),
+│                            start/finish time, command, git commit/branch/dirty, prompts, full config
+└── <model_name>/            one folder per model in run.models
+    ├── images/              PNGs of the first run.n_images latents
+    ├── grid.png             thumbnail grid of those images
+    ├── w.npy                [n_latents, w_dim] sampled W vectors
+    ├── embeddings.npy       [n_latents, D] L2-normalized CLIP image embeddings
+    └── attribute_scores.json  prompts + P(target) per latent, per attribute
 ```
+
+Experiments are never overwritten: if `outputs/<experiment>/` already exists, the run stops before doing anything. Pick a new name or delete the old folder yourself.
+
+### Reusing generator outputs
+
+Rendering and CLIP-encoding every latent is the slow part. Before running the generator, a new experiment looks for the most recent **completed** experiment with the same *generation settings* for that model:
+
+| Must match | Why |
+|---|---|
+| model `type` and its weights (`url`, `filename`, `sha256`) | same generator |
+| `run.n_latents`, `run.seed`, `run.psi`, `run.n_images` | same `w.npy` and `images/` |
+| featurizer name, `model`, `pretrained` | same `embeddings.npy` |
+
+If one is found, its outputs are copied instead of regenerated, and only what differs is computed:
+
+- `w.npy`, `embeddings.npy`: copied
+- `images/`: copied
+- `attribute_scores.json`: copied if the prompts are identical, otherwise recomputed from the embeddings (CLIP only, no generator)
+- `grid.png`: rebuilt from the images
+
+`experiment.yaml` records this under `sources`, e.g. `stylegan2-ffhq: {reused_from: baseline, copied: [...], computed: [...]}` or `stylegan2-ffhq: {generated: true}`. Use `--no-reuse` (or `run_experiment(cfg, name, reuse=False)`) to force a full run. `device` is not part of the match, so outputs made on GPU can be reused on CPU and vice versa.
 
 Row `k` of `embeddings.npy` and every score list corresponds to `w[k]`.
 
@@ -92,7 +115,7 @@ sys.path.insert(0, "/content/drive/hcsd-project/src")
 ```
 ```python
 from hcsd_project.config import load_config
-from hcsd_project.cli import run_model
+from hcsd_project.cli import run_experiment
 
 # Change the overrides based on your experiment
 cfg = load_config(overrides=[
@@ -103,7 +126,7 @@ cfg = load_config(overrides=[
     "run.seed=56"
 ])
 
-run_model(cfg, "ffhq")
+run_experiment(cfg, "ffhq_seed56")   # -> <outputs_dir>/ffhq_seed56/
 ```
 
 Colab sessions are temporary. Anything not written to Drive is lost when the runtime disconnects.
@@ -132,7 +155,7 @@ sys.path.insert(0, "/kaggle/working/hcsd-project/src")
 ```
 ```python
 from hcsd_project.config import load_config
-from hcsd_project.cli import run_model
+from hcsd_project.cli import run_experiment
 
 # Change the overrides based on your experiment
 cfg = load_config(overrides=[
@@ -143,7 +166,7 @@ cfg = load_config(overrides=[
     "run.seed=56"
 ])
 
-run_model(cfg, "ffhq")
+run_experiment(cfg, "ffhq_seed56")   # -> <outputs_dir>/ffhq_seed56/
 ```
 
 If you have the weights as a Kaggle Dataset, add it to the notebook and point `models.<name>.weights` at the path under `/kaggle/input/...`, so nothing needs to be downloaded.
@@ -166,14 +189,23 @@ Any value can be overridden from the command line with `--set`, for example `--s
 hcsd-project --list
 
 # download weights only and print checksums
-hcsd-project --download-only --models ffhq
+hcsd-project --download-only --models stylegan2-ffhq
 
-# run with the default config
+# run with the default config (experiment name = timestamp)
 hcsd-project
 
-# override values from the command line
-hcsd-project --set run.n_latents=5000 --set run.psi=0.6
-hcsd-project --models ffhq --set run.n_images=16
+# name the experiment -> outputs/baseline/
+hcsd-project -e baseline
+
+# override values from the command line (the overrides are recorded in experiment.yaml)
+hcsd-project -e psi06 --set run.n_latents=5000 --set run.psi=0.6
+hcsd-project -e ffhq_16 --models stylegan2-ffhq --set run.n_images=16
+
+# new prompts, same generator settings -> reuses w/embeddings from earlier, only rescoring
+hcsd-project -e new_prompts --set run.prompts_file=configs/prompts_v2.yaml
+
+# force the generator to run even if a matching experiment exists
+hcsd-project -e baseline_rerun --no-reuse
 ```
 
 ---

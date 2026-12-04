@@ -1,43 +1,96 @@
 import argparse
 import gc
 import json
-import numpy as np
-import yaml
-import os
+import shutil
+from pathlib import Path
 
-from tqdm import tqdm
+import numpy as np
 from PIL import Image
-from hcsd_project.config import load_config, resolve
+from tqdm import tqdm
+
+from hcsd_project.config import load_config, load_text_prompts, resolve
+from hcsd_project.experiment import finish_experiment, start_experiment
 from hcsd_project.featurizers import load_featurizer
 from hcsd_project.generators import load_generator
+from hcsd_project.reuse import featurizer_name, find_source, source_prompts
 
 CHUNK = 8   # images rendered at once; keeps memory flat for large n_images
 
 
-def run_model(cfg, name):
-    r = cfg["run"]
-    out = resolve(cfg["paths"]["outputs_dir"]) / name
+def _attribute_prompts(cfg):
+    """Prompt pairs from run.prompts_file, or None to keep the featurizer's defaults."""
+    path = cfg.get("run", {}).get("prompts_file")
+    if not path:
+        return None
+    try:
+        prompts_cfg = load_text_prompts(str(resolve(path)))
+    except FileNotFoundError:
+        return None
+    return (prompts_cfg or {}).get("clip", {}).get("attribute_prompt_list") or None
+
+
+def _load_featurizer(cfg):
+    name = featurizer_name(cfg)
+    if name is None:
+        return None
+    featurizer = load_featurizer(cfg, name)
+    prompts = _attribute_prompts(cfg)
+    if prompts:
+        featurizer.attribute_prompt_list = prompts
+    return featurizer
+
+
+def _thumb(pil):
+    return np.asarray(pil.resize((256, 256)))
+
+
+def _save_grid(thumbs, path):
+    cols = min(8, len(thumbs))
+    rows = [thumbs[i:i + cols] for i in range(0, len(thumbs), cols)]
+    rows = [np.concatenate(row + [np.zeros_like(thumbs[0])] * (cols - len(row)), axis=1)
+            for row in rows]
+    Image.fromarray(np.concatenate(rows, axis=0)).save(path)
+
+
+def _save_scores(featurizer, embeddings, out):
+    """Attribute scores from embeddings (text features are cached in the featurizer)."""
+    scores = featurizer.compute_image_attribute_similarity(embeddings)   # {target: [n floats]}
+    with open(out / "attribute_scores.json", "w") as f:
+        json.dump({"prompts": featurizer.attribute_prompt_list, "scores": scores}, f, indent=2)
+    return scores
+
+
+def _free_gpu():
+    gc.collect()
+    try:
+        import torch
+        torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def run_model(cfg, name, out=None, reuse=True):
+    """Run one model. `out` is its output folder (run_experiment passes <experiment>/<model>).
+
+    With `reuse`, outputs are copied from the latest completed experiment that used the same
+    generation settings (see hcsd_project.reuse) instead of running the generator again.
+    Returns a dict saying where the outputs came from; run_experiment records it.
+    """
+    out = Path(out) if out is not None else resolve(cfg["paths"]["outputs_dir"]) / name
     (out / "images").mkdir(parents=True, exist_ok=True)
 
+    source = find_source(cfg, name, exclude=out.parent) if reuse else None
+    if source is not None:
+        return _reuse_model(cfg, name, out, *source)
+    _generate_model(cfg, name, out)
+    return {"generated": True}
+
+
+def _generate_model(cfg, name, out):
+    r = cfg["run"]
     gen = load_generator(cfg, name)
     print(f"[{name}] device={gen.device} w_dim={gen.w_dim} num_ws={gen.num_ws}")
-
-    # Load featurizer if configured (first one in cfg["featurizers"])
-    featurizer = None
-    featurizers_cfg = cfg.get("featurizers")
-    if isinstance(featurizers_cfg, dict) and featurizers_cfg:
-        featurizer = load_featurizer(cfg, next(iter(featurizers_cfg)))
-
-    # Pull attribute prompts from prompts.yaml; keep the featurizer defaults if none are found
-    if featurizer is not None and "prompts_file" in cfg.get("run", {}):
-        try:
-            from hcsd_project.config import load_text_prompts
-            prompts_cfg = load_text_prompts(cfg["run"]["prompts_file"])
-            prompts = prompts_cfg.get("clip", {}).get("attribute_prompt_list")
-            if prompts:
-                featurizer.attribute_prompt_list = prompts
-        except FileNotFoundError:
-            pass  # prompts file not found, use defaults
+    featurizer = _load_featurizer(cfg)
 
     w = gen.sample_w(r["n_latents"], r["seed"], r["psi"])
     np.save(out / "w.npy", w.cpu().numpy())
@@ -54,45 +107,87 @@ def run_model(cfg, name):
             if i < n_save:
                 pil = Image.fromarray(im)
                 pil.save(out / "images" / f"{i:06d}.png")
-                thumbs.append(np.asarray(pil.resize((256, 256))))
+                thumbs.append(_thumb(pil))
 
         # One batched CLIP forward pass per chunk, for every latent
         if featurizer is not None:
             embedding_chunks.append(featurizer.encode_images(list(imgs)).cpu().numpy())
 
     if r.get("save_grid", True) and thumbs:
-        cols = min(8, len(thumbs))
-        rows = [thumbs[i:i + cols] for i in range(0, len(thumbs), cols)]
-        rows = [np.concatenate(row + [np.zeros_like(thumbs[0])] * (cols - len(row)), axis=1) for row in rows]
-        Image.fromarray(np.concatenate(rows, axis=0)).save(out / "grid.png")
-
-    # Save exactly what produced these outputs, for reproducibility.
-    with open(out / "config_used.yaml", "w") as f:
-        yaml.safe_dump({k: v for k, v in cfg.items() if not k.startswith("_")}, f, sort_keys=False)
+        _save_grid(thumbs, out / "grid.png")
 
     if embedding_chunks:
         all_embeddings = np.vstack(embedding_chunks)            # [n_lat, D], row k <-> w[k]
         np.save(out / "embeddings.npy", all_embeddings)
-
-        # Attribute scores from the cached embeddings (text features are cached in the featurizer)
-        scores = featurizer.compute_image_attribute_similarity(all_embeddings)   # {target: [n_lat floats]}
-        with open(out / "attribute_scores.json", "w") as f:
-            json.dump({
-                "prompts": featurizer.attribute_prompt_list,
-                "scores": scores,
-            }, f, indent=2)
-
+        scores = _save_scores(featurizer, all_embeddings, out)
         print(f"[{name}] saved embeddings {all_embeddings.shape} and {len(scores)} attribute score(s)")
 
     print(f"[{name}] saved {n_lat} latents and {n_save} images to {out}")
 
     del gen, featurizer   # free GPU memory before the next model
-    gc.collect()
+    _free_gpu()
+
+
+def _reuse_model(cfg, name, out, src_name, src):
+    """Copy generator outputs from `src`; compute only what the current settings change."""
+    r = cfg["run"]
+    print(f"[{name}] same generation settings as experiment '{src_name}': reusing its outputs")
+    copied, computed = [], []
+
+    shutil.copy2(src / "w.npy", out / "w.npy")
+    copied.append("w.npy")
+    w = np.load(out / "w.npy")
+    n_save = min(r["n_images"], len(w))
+
+    # n_images is part of the generation spec, so the source has exactly these images
+    for i in range(n_save):
+        shutil.copy2(src / "images" / f"{i:06d}.png", out / "images" / f"{i:06d}.png")
+    if n_save:
+        copied.append(f"images ({n_save})")
+
+    if r.get("save_grid", True) and n_save:
+        thumbs = [_thumb(Image.open(out / "images" / f"{i:06d}.png")) for i in range(n_save)]
+        _save_grid(thumbs, out / "grid.png")
+        computed.append("grid.png")
+
+    # Embeddings depend only on the generation spec; scores also depend on the prompts
+    if featurizer_name(cfg) is not None:
+        shutil.copy2(src / "embeddings.npy", out / "embeddings.npy")
+        copied.append("embeddings.npy")
+        prompts = _attribute_prompts(cfg)
+        if prompts and source_prompts(src) == prompts:
+            shutil.copy2(src / "attribute_scores.json", out / "attribute_scores.json")
+            copied.append("attribute_scores.json")
+        else:
+            featurizer = _load_featurizer(cfg)
+            _save_scores(featurizer, np.load(out / "embeddings.npy"), out)
+            computed.append("attribute_scores.json")
+            del featurizer
+            _free_gpu()
+
+    print(f"[{name}] copied {copied}, computed {computed} -> {out}")
+    return {"reused_from": src_name, "copied": copied, "computed": computed}
+
+
+def run_experiment(cfg, experiment=None, reuse=True):
+    """Run every model in cfg["run"]["models"] into <outputs_dir>/<experiment>/<model>/.
+
+    The experiment setup (config, prompts, git state, command) is written to
+    <outputs_dir>/<experiment>/experiment.yaml, along with where each model's outputs came
+    from (generated, or reused from an earlier experiment). Returns the experiment folder.
+    """
+    exp_dir, setup = start_experiment(cfg, experiment)
+    print(f"experiment: {setup['name']}  ->  {exp_dir}")
+    setup["sources"] = {}
     try:
-        import torch
-        torch.cuda.empty_cache()
-    except Exception:
-        pass
+        for name in cfg["run"]["models"]:
+            setup["sources"][name] = run_model(cfg, name, exp_dir / name, reuse)
+    except BaseException as e:   # also record Ctrl-C as an interrupted run
+        finish_experiment(exp_dir, setup, "failed" if isinstance(e, Exception) else "interrupted", e)
+        raise
+    finish_experiment(exp_dir, setup)
+    return exp_dir
+
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="hcsd-project", description=__doc__)
@@ -100,6 +195,11 @@ def main(argv=None):
     p.add_argument("--set", action="append", default=[], dest="overrides",
                    help="override a value, e.g. --set run.n_images=4")
     p.add_argument("--models", nargs="+", help="shortcut for --set run.models=[...]")
+    p.add_argument("-e", "--experiment",
+                   help="experiment name; outputs go to <outputs_dir>/<name>/ (default: timestamp)")
+    p.add_argument("--no-reuse", action="store_true",
+                   help="always run the generator, even if an earlier experiment has the same "
+                        "generation settings")
     p.add_argument("--list", action="store_true", help="list configured models and exit")
     p.add_argument("--download-only", action="store_true",
                    help="fetch the weights of the selected models, print checksums, and exit")
@@ -125,8 +225,7 @@ def main(argv=None):
             print(f"{w}: {path}  sha256={_sha256(path)}")
         return
 
-    for name in names:
-        run_model(cfg, name)
+    run_experiment(cfg, args.experiment, reuse=not args.no_reuse)
 
 
 if __name__ == "__main__":
