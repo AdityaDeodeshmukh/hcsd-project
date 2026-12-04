@@ -9,6 +9,7 @@
 """Custom PyTorch ops for efficient resampling of 2D images."""
 
 import os
+import warnings
 import numpy as np
 import torch
 
@@ -18,19 +19,24 @@ from . import conv2d_gradfix
 
 #----------------------------------------------------------------------------
 
+_inited = False
 _plugin = None
 
 def _init():
-    global _plugin
-    if _plugin is None:
-        _plugin = custom_ops.get_plugin(
-            module_name='upfirdn2d_plugin',
-            sources=['upfirdn2d.cpp', 'upfirdn2d.cu'],
-            headers=['upfirdn2d.h'],
-            source_dir=os.path.dirname(__file__),
-            extra_cuda_cflags=['--use_fast_math', '--allow-unsupported-compiler'],
-        )
-    return True
+    global _inited, _plugin
+    if not _inited:
+        _inited = True
+        try:
+            _plugin = custom_ops.get_plugin(
+                module_name='upfirdn2d_plugin',
+                sources=['upfirdn2d.cpp', 'upfirdn2d.cu'],
+                headers=['upfirdn2d.h'],
+                source_dir=os.path.dirname(__file__),
+                extra_cuda_cflags=['--use_fast_math', '--allow-unsupported-compiler'],
+            )
+        except Exception as e: # hcsd-project: short warning instead of a full traceback.
+            warnings.warn(f'CUDA kernels for upfirdn2d unavailable ({type(e).__name__}: {e}). Using the reference implementation.')
+    return _plugin is not None
 
 def _parse_scaling(scaling):
     if isinstance(scaling, int):

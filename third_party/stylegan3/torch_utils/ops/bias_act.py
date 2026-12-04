@@ -9,6 +9,7 @@
 """Custom PyTorch ops for efficient bias and activation."""
 
 import os
+import warnings
 import numpy as np
 import torch
 import dnnlib
@@ -32,20 +33,25 @@ activation_funcs = {
 
 #----------------------------------------------------------------------------
 
+_inited = False
 _plugin = None
 _null_tensor = torch.empty([0])
 
 def _init():
-    global _plugin
-    if _plugin is None:
-        _plugin = custom_ops.get_plugin(
-            module_name='bias_act_plugin',
-            sources=['bias_act.cpp', 'bias_act.cu'],
-            headers=['bias_act.h'],
-            source_dir=os.path.dirname(__file__),
-            extra_cuda_cflags=['--use_fast_math', '--allow-unsupported-compiler'],
-        )
-    return True
+    global _inited, _plugin
+    if not _inited:
+        _inited = True
+        try:
+            _plugin = custom_ops.get_plugin(
+                module_name='bias_act_plugin',
+                sources=['bias_act.cpp', 'bias_act.cu'],
+                headers=['bias_act.h'],
+                source_dir=os.path.dirname(__file__),
+                extra_cuda_cflags=['--use_fast_math', '--allow-unsupported-compiler'],
+            )
+        except Exception as e: # hcsd-project: short warning instead of a full traceback.
+            warnings.warn(f'CUDA kernels for bias_act unavailable ({type(e).__name__}: {e}). Using the reference implementation.')
+    return _plugin is not None
 
 #----------------------------------------------------------------------------
 
