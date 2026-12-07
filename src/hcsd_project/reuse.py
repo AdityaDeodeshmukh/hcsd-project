@@ -1,8 +1,9 @@
 """Reuse generator outputs from an earlier experiment with the same generation settings.
 
 The expensive part of a run is rendering every latent and CLIP-encoding it. Those results
-(w.npy, embeddings.npy) only depend on the "generation spec" below, so any completed
-experiment with an identical spec can supply them instead of running the generator again.
+(w.npy, w_test.npy, images/, embeddings.npy) only depend on the "generation spec" below, so
+any completed experiment with an identical spec can supply them instead of running the
+generator again. The same spec is also what guards resuming an interrupted run's saved chunks.
 """
 import json
 
@@ -19,7 +20,11 @@ def featurizer_name(cfg):
 
 
 def generation_spec(cfg, model):
-    """Every setting that affects w.npy, images/ and embeddings.npy for `model`."""
+    """Every setting that affects w.npy, w_test.npy, images/ and embeddings.npy for `model`.
+
+    Not included, because they don't change those files: `device`, `save_grid`, `chunk_size`,
+    the prompts and the score method (the last two only change attribute_scores.json).
+    """
     m, r = cfg["models"][model], cfg["run"]
     weights = cfg["weights"][m["weights"]]
     fname = featurizer_name(cfg)
@@ -34,8 +39,16 @@ def generation_spec(cfg, model):
         "seed": r["seed"],
         "psi": r["psi"],
         "n_images": r["n_images"],
+        "n_test": r.get("n_test") or 0,
+        "test_seed": r.get("test_seed") if r.get("n_test") else None,
         "featurizer": featurizer,
     }
+
+
+def featurizer_score(cfg):
+    """The score method the featurizer will use (clip.py defaults to cos_diff)."""
+    name = featurizer_name(cfg)
+    return cfg["featurizers"][name].get("score", "cos_diff") if name else None
 
 
 def find_source(cfg, model, exclude=None):
@@ -44,7 +57,9 @@ def find_source(cfg, model, exclude=None):
     Returns (experiment_name, model_dir) or None. `exclude` is the current experiment folder.
     """
     want = generation_spec(cfg, model)
-    needed = ["w.npy"] + (["embeddings.npy"] if want["featurizer"] else [])
+    needed = ["w.npy", "w_avg.npy"] + (["embeddings.npy"] if want["featurizer"] else [])
+    if want["n_test"]:
+        needed.append("w_test.npy")
     needed += [f"images/{i:06d}.png" for i in range(min(want["n_images"], want["n_latents"]))]
     matches = []
     for setup_path in resolve(cfg["paths"]["outputs_dir"]).glob(f"*/{SETUP_FILE}"):
@@ -69,10 +84,10 @@ def find_source(cfg, model, exclude=None):
     return name, model_dir
 
 
-def source_prompts(model_dir):
-    """The prompts a source's attribute_scores.json was computed with, or None."""
+def load_source_scores(model_dir):
+    """The attribute_scores.json of a source experiment as a dict, or None."""
     try:
         with open(model_dir / "attribute_scores.json") as f:
-            return json.load(f).get("prompts")
+            return json.load(f)
     except (OSError, json.JSONDecodeError):
         return None

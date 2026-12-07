@@ -15,6 +15,10 @@ weights:
     url: https://nvlabs-fi-cdn.nvidia.com/stylegan2-ada-pytorch/pretrained/afhqcat.pkl
     filename: afhqcat.pkl
     sha256: null
+  stylegan3_r_ffhq:
+    url: https://api.ngc.nvidia.com/v2/models/nvidia/research/stylegan3/versions/1/files/stylegan3-r-ffhq-1024x1024.pkl
+    filename: stylegan3-r-ffhq-1024x1024.pkl
+    sha256: null
 
 models:
   stylegan2-ffhq:
@@ -33,19 +37,29 @@ models:
     type: stylegan2_ada
     repo: third_party/stylegan2_ada
     weights: stylegan2_ada_afhqcat
+  # Optional. Not part of the default run: the reported experiment stays StyleGAN2-ADA FFHQ.
+  # No layer_groups: StyleGAN3 does not use the 18-layer StyleGAN2 W+ split.
+  stylegan3-ffhq:
+    type: stylegan3
+    repo: third_party/stylegan3
+    weights: stylegan3_r_ffhq
 
 featurizers:
   clip:
     model: ViT-B-32-quickgelu
     pretrained: openai
+    score: cos_diff     # cos_diff = cos(target) - cos(neutral); softmax = P(target). Same ranking.
 
 run:
   models: [stylegan2-ffhq]
   featurizers: [clip]   # which entries of `featurizers` to use
   prompts_file: configs/prompts.yaml  # CLIP attribute prompts file
   n_latents: 5000     # W vectors to sample and save
+  n_test: 50          # held-out W vectors for the edit experiments (w_test.npy)
+  test_seed: 1        # must differ from seed, so the test faces are not in w.npy
+  chunk_size: 500     # embeddings are saved every chunk_size latents; an interrupted run resumes
   n_images: 16        # how many of them to render and save as PNG
   seed: 0
-  psi: 1.0
+  psi: 0.7           # truncation; use the same value for every run you compare
   device: null        # null = cuda if available, else cpu
   save_grid: true

@@ -61,32 +61,75 @@ def _write_setup(exp_dir, setup):
         yaml.safe_dump(setup, f, sort_keys=False)
 
 
-def start_experiment(cfg, name=None):
-    """Create the experiment folder and write experiment.yaml. Returns (exp_dir, setup)."""
-    name = name or default_experiment_name()
-    if "/" in name or "\\" in name or name in (".", ".."):
-        raise ValueError(f"Experiment name must be a plain folder name, got '{name}'")
-
-    exp_dir = resolve(cfg["paths"]["outputs_dir"]) / name
-    exp_dir.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        exp_dir.mkdir()   # atomic: fails if the folder exists, so experiments are never overwritten
-    except FileExistsError:
-        raise FileExistsError(
-            f"Experiment '{name}' already exists at {exp_dir}. Pick another name."
-        ) from None
-
-    setup = {
-        "name": name,
-        "status": "running",
-        "started_at": _now(),
-        "finished_at": None,
+def _snapshot(cfg):
+    return {
         "command": " ".join([Path(sys.argv[0]).name, *sys.argv[1:]]),
         "git": git_info(),
         "models": list(cfg["run"]["models"]),
         "prompts": _read_prompts(cfg),   # the prompts file lives outside the config, so snapshot it
         "config": {k: v for k, v in cfg.items() if not k.startswith("_")},
     }
+
+
+def start_experiment(cfg, name=None, resume=False):
+    """Create the experiment folder and write experiment.yaml. Returns (exp_dir, setup).
+
+    A folder that already exists is never reused for a new run. With `resume=True`, an
+    experiment that did not finish (failed, interrupted, or killed while running) is continued
+    in place, so the chunks it already saved are kept; a completed one is still refused.
+    """
+    if resume and not name:
+        raise ValueError("Resuming needs the name of the experiment to continue.")
+    name = name or default_experiment_name()
+    if "/" in name or "\\" in name or name in (".", ".."):
+        raise ValueError(f"Experiment name must be a plain folder name, got '{name}'")
+
+    exp_dir = resolve(cfg["paths"]["outputs_dir"]) / name
+    if resume:
+        return _resume_experiment(cfg, name, exp_dir)
+
+    exp_dir.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        exp_dir.mkdir()   # atomic: fails if the folder exists, so experiments are never overwritten
+    except FileExistsError:
+        status = _read_setup(exp_dir).get("status")
+        hint = (f" It did not finish (status: {status}); pass --resume to continue it."
+                if status and status != "completed" else " Pick another name.")
+        raise FileExistsError(f"Experiment '{name}' already exists at {exp_dir}.{hint}") from None
+
+    setup = {
+        "name": name,
+        "status": "running",
+        "started_at": _now(),
+        "finished_at": None,
+        **_snapshot(cfg),
+    }
+    _write_setup(exp_dir, setup)
+    return exp_dir, setup
+
+
+def _read_setup(exp_dir):
+    try:
+        with open(exp_dir / SETUP_FILE) as f:
+            return yaml.safe_load(f) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+
+
+def _resume_experiment(cfg, name, exp_dir):
+    setup = _read_setup(exp_dir)
+    if not setup:
+        raise FileNotFoundError(f"Nothing to resume: no {SETUP_FILE} in {exp_dir}.")
+    if setup.get("status") == "completed":
+        raise FileExistsError(
+            f"Experiment '{name}' is completed and is never overwritten. Pick another name."
+        )
+    # The new settings replace the old ones. Saved chunks are only reused if the generation
+    # settings still match (checked by the chunk metadata), so a changed seed fails loudly.
+    resumes = setup.get("resumes", [])
+    resumes.append({"at": _now(), "previous_status": setup.get("status")})
+    setup.update({"status": "running", "finished_at": None, **_snapshot(cfg), "resumes": resumes})
+    setup.pop("error", None)
     _write_setup(exp_dir, setup)
     return exp_dir, setup
 

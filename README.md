@@ -2,21 +2,35 @@
 
 Sample latents from a StyleGAN2-ADA generator, embed the images with CLIP, and score them on text-defined attributes (for example *smiling* vs *neutral*). The scores can then be used to study or edit directions in W space.
 
-Every run is an **experiment**. All settings come from the config. The only thing you add is the experiment name (`-e/--experiment`), which defaults to a timestamp. A run writes:
+Every run is an **experiment**. All settings come from the config. The only thing you add is the experiment name (`-e/--experiment`), which defaults to a timestamp. For each model in `run.models`, a run writes:
 
 ```
 outputs/<experiment>/
 ├── experiment.yaml          the experiment setup: name, status (running/completed/failed/interrupted),
-│                            start/finish time, command, git commit/branch/dirty, prompts, full config
+│                            start/finish time, command, git commit/branch/dirty, prompts, full config,
+│                            and where each model's outputs came from (generated or reused)
 └── <model_name>/            one folder per model in run.models
     ├── images/              PNGs of the first run.n_images latents
     ├── grid.png             thumbnail grid of those images
     ├── w.npy                [n_latents, w_dim] sampled W vectors
+    ├── w_test.npy           [n_test, w_dim] held-out W vectors from run.test_seed
+    ├── w_avg.npy            [w_dim] average W (the truncation centre)
     ├── embeddings.npy       [n_latents, D] L2-normalized CLIP image embeddings
-    └── attribute_scores.json  prompts + P(target) per latent, per attribute
+    ├── embedding_chunks/    the same embeddings, saved every run.chunk_size latents (used to resume)
+    └── attribute_scores.json  prompts, score method, score per latent and attribute, raw cosines
 ```
 
 Experiments are never overwritten: if `outputs/<experiment>/` already exists, the run stops before doing anything. Pick a new name or delete the old folder yourself.
+
+### Resuming an interrupted run
+
+If a run is interrupted (for example a Colab disconnect), its experiment is left unfinished. Continue it with the same name and `--resume`:
+
+```bash
+hcsd-project -e baseline --resume
+```
+
+Chunks already saved in `embedding_chunks/` are reused, so at most one chunk of work is lost. Only an experiment that did not finish can be resumed; a completed one is still refused. The run stops with an error if the saved chunks come from different generation settings (the table below, plus `chunk_size`).
 
 ### Reusing generator outputs
 
@@ -26,16 +40,17 @@ Rendering and CLIP-encoding every latent is the slow part. Before running the ge
 |---|---|
 | model `type` and its weights (`url`, `filename`, `sha256`) | same generator |
 | `run.n_latents`, `run.seed`, `run.psi`, `run.n_images` | same `w.npy` and `images/` |
+| `run.n_test` and `run.test_seed` (if `n_test` > 0) | same `w_test.npy` |
 | featurizer name, `model`, `pretrained` | same `embeddings.npy` |
 
 If one is found, its outputs are copied instead of regenerated, and only what differs is computed:
 
-- `w.npy`, `embeddings.npy`: copied
+- `w.npy`, `w_avg.npy`, `w_test.npy`, `embeddings.npy`: copied
 - `images/`: copied
-- `attribute_scores.json`: copied if the prompts are identical, otherwise recomputed from the embeddings (CLIP only, no generator)
+- `attribute_scores.json`: copied if the prompts and the score method (`featurizers.clip.score`) are identical, otherwise recomputed from the embeddings (CLIP only, no generator)
 - `grid.png`: rebuilt from the images
 
-`experiment.yaml` records this under `sources`, e.g. `stylegan2-ffhq: {reused_from: baseline, copied: [...], computed: [...]}` or `stylegan2-ffhq: {generated: true}`. Use `--no-reuse` (or `run_experiment(cfg, name, reuse=False)`) to force a full run. `device` is not part of the match, so outputs made on GPU can be reused on CPU and vice versa.
+`experiment.yaml` records this under `sources`, e.g. `stylegan2-ffhq: {reused_from: baseline, copied: [...], computed: [...]}` or `stylegan2-ffhq: {generated: true}`. Use `--no-reuse` (or `run_experiment(cfg, name, reuse=False)`) to force a full run. `device`, `chunk_size` and `save_grid` are not part of the match, so outputs made on GPU can be reused on CPU and vice versa. Changes to the generator or CLIP *code* are not detected; use `--no-reuse` after those.
 
 Row `k` of `embeddings.npy` and every score list corresponds to `w[k]`.
 
@@ -46,7 +61,19 @@ Row `k` of `embeddings.npy` and every score list corresponds to `w[k]`.
 1. `sample_w` draws z with the given seed, maps it to W with truncation `psi`.
 2. `synthesize` renders uint8 HxWx3 images.
 3. `ClipFeaturizer` encodes the images (batched) and caches the text features.
-4. For each `[target, neutral]` prompt pair, `P(target)` is a softmax over the two cosine similarities, scaled by CLIP's `logit_scale`.
+4. For each `[target, neutral]` prompt pair, the score is set by `featurizers.clip.score`:
+   - `cos_diff` (default): `cos(image, target) - cos(image, neutral)`
+   - `softmax`: `P(target)`, a softmax over the two cosines scaled by CLIP's `logit_scale`
+
+   Both rank the images the same way. The raw cosines are saved as well, so the other score can be computed later without re-running CLIP.
+
+`run.models` stays `[stylegan2-ffhq]` (StyleGAN2-ADA). StyleGAN3-R FFHQ is configured as `stylegan3-ffhq` and is selected explicitly:
+
+```bash
+hcsd-project -e sg3_baseline --models stylegan3-ffhq
+```
+
+It uses the same `sample_w` / `synthesize` calls. It does not use the StyleGAN2 coarse / middle / fine layer groups.
 
 ---
 
@@ -55,8 +82,8 @@ Row `k` of `embeddings.npy` and every score list corresponds to `w[k]`.
 - Python 3.9+ (3.10+ recommended)
 - A GPU is strongly recommended. CPU works but is slow.
 - Python packages: `torch`, `torchvision`, `open_clip_torch`, `numpy`, `pillow`, `pyyaml`, `tqdm`
-- Optional: `ninja` and a CUDA toolkit matching `torch.version.cuda`, to compile StyleGAN2-ADA's fast CUDA kernels (see [Troubleshooting](#troubleshooting))
-- The StyleGAN2-ADA code is included in this repository (vendored); no separate clone is needed
+- Optional: `ninja` and a CUDA toolkit matching `torch.version.cuda`, to compile the StyleGAN CUDA kernels (see [Troubleshooting](#troubleshooting)). StyleGAN3 at 1024px needs those kernels; its reference ops do not fit on an 8 GB GPU.
+- The StyleGAN2-ADA and StyleGAN3 inference code is included in this repository (vendored); no separate clone is needed
 
 ---
 
@@ -175,7 +202,7 @@ If you have the weights as a Kaggle Dataset, add it to the notebook and point `m
 
 ## Configuration
 
-- `configs/config.yaml`: run settings, output paths, models and featurizers
+- `configs/default_config.yaml`: run settings, output paths, models and featurizers
 - `configs/prompts.yaml`: the CLIP attribute prompt pairs (`[target, neutral]`)
 
 Any value can be overridden from the command line with `--set`, for example `--set run.n_images=4`. Keep target prompts unique, because two pairs with the same target overwrite each other in `attribute_scores.json`.
@@ -206,6 +233,9 @@ hcsd-project -e new_prompts --set run.prompts_file=configs/prompts_v2.yaml
 
 # force the generator to run even if a matching experiment exists
 hcsd-project -e baseline_rerun --no-reuse
+
+# continue an experiment that was interrupted
+hcsd-project -e baseline --resume
 ```
 
 ---
@@ -249,10 +279,10 @@ This section is a summary, not legal advice.
 ## Troubleshooting
 
 **`Setting up PyTorch plugin "upfirdn2d_plugin"... Failed!`**
-StyleGAN2-ADA could not compile its custom CUDA kernels and fell back to slower reference ops. Outputs are still correct. To silence it, set `custom_ops.verbosity = "none"` after importing `torch_utils.custom_ops` in the generator wrapper. To fix the build, install `ninja`, make sure `nvcc` matches `torch.version.cuda`, and have a host C++ compiler. On recent PyTorch or newer GPUs the original repo often fails regardless, and a torch 2.x fork helps.
+StyleGAN2-ADA could not compile its custom CUDA kernels and fell back to slower reference ops. Those outputs are still correct. StyleGAN3 does the same fallback, but at 1024px the reference ops allocate several gigabytes per layer and can run out of GPU memory, so install `ninja` before a StyleGAN3 run. To silence the warning, set `custom_ops.verbosity = "none"` after importing `torch_utils.custom_ops` in the generator wrapper. To fix the build, install `ninja`, make sure `nvcc` matches `torch.version.cuda`, and have a host C++ compiler. On recent PyTorch or newer GPUs the original repo often fails regardless, and a torch 2.x fork helps.
 
 **Out of GPU memory**
-Lower `CHUNK` in the CLI (default 8) or `batch` in `synthesize`.
+Lower `RENDER_BATCH` in the CLI (default 8) or `batch` in `synthesize`.
 
 **`.mapping(z, None, ...)` fails**
 The pickle is a conditional model (`G.c_dim > 0`). The wrapper currently passes no class label, so it supports unconditional models such as FFHQ.
