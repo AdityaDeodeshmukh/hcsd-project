@@ -17,12 +17,12 @@ class GeneratorConfigTest(unittest.TestCase):
     def test_stylegan3_is_registered_and_not_the_default_run(self):
         self.assertIn("stylegan3", REGISTRY)
         cfg = load_config(ROOT / "configs" / "default_config.yaml")
-        model = cfg["models"]["stylegan3_ffhq"]
+        model = cfg["models"]["stylegan3-ffhq"]
         self.assertEqual(model["type"], "stylegan3")
         self.assertEqual(model["weights"], "stylegan3_r_ffhq")
         self.assertNotIn("layer_groups", model)
-        self.assertEqual(cfg["run"]["models"], ["ffhq"])
-        self.assertEqual(cfg["models"]["ffhq"]["type"], "stylegan2_ada")
+        self.assertEqual(cfg["run"]["models"], ["stylegan2-ffhq"])
+        self.assertEqual(cfg["models"]["stylegan2-ffhq"]["type"], "stylegan2_ada")
 
     def test_each_vendor_tree_imports_on_its_own(self):
         try:
