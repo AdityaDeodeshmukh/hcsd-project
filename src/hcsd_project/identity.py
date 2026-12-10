@@ -6,6 +6,8 @@ import cv2
 import numpy as np
 import torch
 
+from hcsd_project.config import resolve
+
 ELASTICFACE_REPO_URL = "https://github.com/fdbtrs/ElasticFace.git"
 ELASTICFACE_DRIVE_FOLDER = "https://drive.google.com/drive/folders/1q3ws_BQLmgXyiy2msvHummXq4pRqc1rx"
 ELASTICFACE_FILE = "295672backbone.pth"
@@ -27,13 +29,13 @@ def ensure_elasticface(models_dir, repo_dir):
 
 
 class FaceIdentity:
-    def __init__(self, weights, elasticface_repo, device=None, pad=0.25, det_size=640):
+    def __init__(self, weights, elasticface_repo, device=None, pad=0.25, det_size=640, detector="buffalo_l"):
         from insightface.app import FaceAnalysis
 
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.pad = pad
         self.app = FaceAnalysis(
-            name="buffalo_l",
+            name=detector,
             allowed_modules=["detection"],
             providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
         )
@@ -46,6 +48,14 @@ class FaceIdentity:
 
         self.model = iresnet100(num_features=512).to(self.device).eval()
         self.model.load_state_dict(torch.load(weights, map_location=self.device, weights_only=True))
+
+    @classmethod
+    def from_config(cls, cfg, device=None):
+        ic = cfg["identity"]
+        models_dir = resolve(cfg["paths"]["models_dir"])
+        weights, repo = ensure_elasticface(models_dir, models_dir / "ElasticFace")
+        return cls(weights, repo, device=device or cfg["run"].get("device"),
+                   pad=ic["pad"], det_size=ic["det_size"], detector=ic["detector"])
 
     def align(self, img_rgb):
         from insightface.utils import face_align
@@ -77,3 +87,8 @@ class FaceIdentity:
         if found.any():
             emb[found] = self.embed_crops([c for c in crops if c is not None])
         return emb, found
+
+
+def identity_threshold(cfg, fmr=None):
+    ic = cfg["identity"]
+    return float(ic["thresholds"][float(ic["threshold_fmr"] if fmr is None else fmr)])
