@@ -63,3 +63,20 @@ run:
   psi: 0.7           # truncation; use the same value for every run you compare
   device: null        # null = cuda if available, else cpu
   save_grid: true
+
+identity:
+  model: elasticface_arc
+  detector: buffalo_l
+  det_size: 640
+  pad: 0.25
+  threshold_fmr: 0.001
+  thresholds:
+    0.001: 0.2443
+    0.0001: 0.3132
+  thresholds_ci95:
+    0.001: [0.2390, 0.2538]
+    0.0001: [0.3000, 0.3361]
+  calibration:
+    dataset: bitmind/lfw
+    n_boot: 200
+    seed: 0
