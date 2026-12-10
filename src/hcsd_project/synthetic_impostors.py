@@ -13,6 +13,7 @@ from hcsd_project.generators import load_generator
 from hcsd_project.identity import FaceIdentity, ensure_elasticface
 
 BATCH = 16
+SYNTH_BATCH = 2
 THUMB = 128
 
 
@@ -60,7 +61,7 @@ def check_model(cfg, name, fid, thresholds, n_faces, n_boot, out):
     w = gen.sample_w(n_faces, r["test_seed"], r["psi"])
     embs, found, thumbs = [], [], []
     for s in range(0, n_faces, BATCH):
-        imgs = list(gen.synthesize(w[s:s + BATCH]).numpy())
+        imgs = list(gen.synthesize(w[s:s + BATCH], batch=SYNTH_BATCH).numpy())
         e, f = fid.embed(imgs)
         embs.append(e)
         found.append(f)
