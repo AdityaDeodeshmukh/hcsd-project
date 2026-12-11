@@ -64,6 +64,15 @@ run:
   device: null        # null = cuda if available, else cpu
   save_grid: true
 
+directions:           # used by `hcsd-project --fit-directions -e <experiment>` (override with --set directions.method=svm)
+  method: ridge       # mean_diff | ridge | svm
+  frac: 0.1           # mean_diff: top/bottom fraction. svm: default for top_frac and bottom_frac
+  top_frac: null      # svm: fraction of highest-scoring latents (positive class); null = frac
+  bottom_frac: null   # svm: fraction of lowest-scoring latents (negative class); null = frac
+  ridge: 1.0          # ridge strength, relative to the mean variance of w
+  svm_c: 1.0          # svm: C of the linear SVM
+  confounds: true     # remove the confound_prompt_list directions (gender, age) from each direction
+
 identity:
   model: elasticface_arc
   detector: buffalo_l

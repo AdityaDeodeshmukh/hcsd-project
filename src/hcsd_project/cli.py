@@ -6,11 +6,15 @@ import shutil
 from pathlib import Path
 
 import numpy as np
+import yaml
 from PIL import Image
 from tqdm import tqdm
 
 from hcsd_project.config import load_config, load_text_prompts, resolve
-from hcsd_project.experiment import finish_experiment, start_experiment
+from hcsd_project.directions import METHODS, fit_directions, save_directions
+from hcsd_project.experiment import (
+    _now, _read_setup, finish_experiment, git_info, start_experiment,
+)
 from hcsd_project.featurizers import load_featurizer
 from hcsd_project.generators import load_generator
 from hcsd_project.reuse import (
@@ -262,6 +266,105 @@ def run_experiment(cfg, experiment=None, reuse=True, resume=False):
     return exp_dir
 
 
+# ----------------------------------------------------------------------------- directions
+
+def _directions_run_name(d, method):
+    """Folder name for one direction fit, e.g. svm_top0.1_bottom0.1_C1 or ridge1."""
+    frac = d.get("frac", 0.1)
+    top = frac if d.get("top_frac") is None else d["top_frac"]
+    bottom = frac if d.get("bottom_frac") is None else d["bottom_frac"]
+    name = {
+        "mean_diff": f"mean_diff_frac{frac:g}",
+        "ridge": f"ridge{d.get('ridge', 0.01):g}",
+        "svm": f"svm_top{top:g}_bottom{bottom:g}_C{d.get('svm_c', 1.0):g}",
+    }[method]
+    return name if d.get("confounds", True) else name + "_noconf"
+
+
+def fit_experiment_directions(cfg, experiment, name=None):
+    """Fit attribute directions for a finished experiment and store them inside it.
+
+    Reads w.npy, embeddings.npy and attribute_scores.json of every model in cfg["run"]["models"]
+    from <outputs_dir>/<experiment>/<model>/, fits one direction per attribute with the
+    settings in cfg["directions"] (the method is directions.method), and writes
+        <experiment>/<model>/directions/<name>/directions.npz
+        <experiment>/<model>/directions/<name>/directions.yaml   (settings, git state, targets)
+    `name` defaults to one derived from the method and its settings.
+
+    Nothing that exists is ever changed: the experiment must be completed, its generation
+    outputs and experiment.yaml are only read, and a directions folder that already exists is
+    refused (pick another name or change the settings). Returns {model: directions folder}.
+    """
+    d = dict(cfg.get("directions") or {})
+    method = d.get("method")
+    if method not in METHODS:
+        raise ValueError(f"directions.method must be one of {list(METHODS)}, got '{method}'")
+    use_confounds = bool(d.get("confounds", True))
+    name = name or _directions_run_name(d, method)
+    if "/" in name or "\\" in name or name in (".", ".."):
+        raise ValueError(f"Directions name must be a plain folder name, got '{name}'")
+
+    exp_dir = resolve(cfg["paths"]["outputs_dir"]) / experiment
+    setup = _read_setup(exp_dir)
+    if not setup:
+        raise FileNotFoundError(f"No experiment '{experiment}' at {exp_dir}.")
+    if setup.get("status") != "completed":
+        raise RuntimeError(f"Experiment '{experiment}' is {setup.get('status')}, not completed: "
+                           f"finish it (--resume) before fitting directions.")
+
+    models = list(cfg["run"]["models"])
+    targets = {m: exp_dir / m / "directions" / name for m in models}
+    for m, path in targets.items():   # check everything before computing or writing anything
+        if path.exists():
+            raise FileExistsError(f"Directions '{name}' already exist for {m} at {path}. "
+                                  f"Experiments are never overwritten: pick another --directions-name.")
+        for f in ("w.npy", "attribute_scores.json"):
+            if not (exp_dir / m / f).exists():
+                raise FileNotFoundError(f"{exp_dir / m / f} is missing: experiment '{experiment}' "
+                                        f"has no outputs for model '{m}'.")
+
+    confound_pairs = None
+    if use_confounds:
+        confound_pairs = (load_text_prompts(cfg["run"].get("prompts_file")) or {}) \
+            .get("clip", {}).get("confound_prompt_list")
+        if not confound_pairs:
+            raise ValueError("directions.confounds is true but the prompts file has no clip.confound_prompt_list")
+
+    fit_kw = dict(frac=d.get("frac", 0.1), method=method, ridge=d.get("ridge", 0.01),
+                  top_frac=d.get("top_frac"), bottom_frac=d.get("bottom_frac"),
+                  svm_c=d.get("svm_c", 1.0))
+    results = {}
+    featurizer = _load_featurizer(cfg) if use_confounds else None
+    for m in models:
+        confounds = None
+        if use_confounds:
+            emb = np.load(exp_dir / m / "embeddings.npy")
+            confounds = {k: np.asarray(v) for k, v in featurizer.compute_image_attribute_similarity(
+                emb, confound_pairs, score="cos_diff").items()}
+        results[m] = fit_directions(exp_dir / m, confound_scores=confounds, **fit_kw)
+
+    out = {}
+    for m, res in results.items():
+        path = targets[m]
+        path.parent.mkdir(exist_ok=True)
+        path.mkdir()   # atomic: fails if another process created it meanwhile
+        save_directions(res, path / "directions.npz")
+        record = {
+            "name": name, "experiment": experiment, "model": m, "created_at": _now(),
+            "settings": {**d, "confounds": use_confounds},
+            "confound_prompts": confound_pairs, "git": git_info(),
+            "targets": [str(t) for t in res["targets"]],
+            "sigma": [float(x) for x in res["sigma"]],
+            "corr": [float(x) for x in res["corr"]],
+            "kept": [float(x) for x in res["kept"]],
+        }
+        with open(path / "directions.yaml", "w") as f:
+            yaml.safe_dump(record, f, sort_keys=False)
+        print(f"[{m}] {method} directions for {len(res['targets'])} attributes -> {path}")
+        out[m] = path
+    return out
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="hcsd-project", description=__doc__)
     p.add_argument("--config", help="path to a YAML config (default: configs/config.yaml)")
@@ -276,6 +379,11 @@ def main(argv=None):
     p.add_argument("--no-reuse", action="store_true",
                    help="always run the generator, even if an earlier experiment has the same "
                         "generation settings")
+    p.add_argument("--fit-directions", action="store_true",
+                   help="fit attribute directions for the finished experiment given by -e and store "
+                        "them in it (settings: the `directions` section of the config)")
+    p.add_argument("--directions-name",
+                   help="folder name for this fit (default: derived from the method and settings)")
     p.add_argument("--list", action="store_true", help="list configured models and exit")
     p.add_argument("--download-only", action="store_true",
                    help="fetch the weights of the selected models, print checksums, and exit")
@@ -288,6 +396,12 @@ def main(argv=None):
     if args.list:
         for name, m in cfg["models"].items():
             print(f"{name}\t{m['type']}\t{m['weights']}")
+        return
+
+    if args.fit_directions:
+        if not args.experiment:
+            p.error("--fit-directions needs the experiment name: -e <experiment>")
+        fit_experiment_directions(cfg, args.experiment, args.directions_name)
         return
 
     names = cfg["run"]["models"]

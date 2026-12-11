@@ -11,7 +11,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from hcsd_project.directions import (edit_wplus, fit_directions, mean_diff_direction, orthogonalize, ridge_direction)
+from hcsd_project.directions import (edit_wplus, fit_directions, mean_diff_direction, orthogonalize, ridge_direction, svm_direction)
 
 
 class DirectionTests(unittest.TestCase):
@@ -94,9 +94,42 @@ class DirectionTests(unittest.TestCase):
         self.assertLess(float(mean["directions"][0][1]), -0.5)   # pushed away from the confound
         self.assertEqual(str(ridge["method"]), "ridge")
 
+    def test_svm_recovers_planted_direction(self) -> None:
+        rng = np.random.RandomState(5)
+        w = rng.randn(3000, 16)
+        scores = w[:, 7] + 0.1 * rng.randn(3000)
+        d_hat, sigma = svm_direction(w, scores, top_frac=0.1, bottom_frac=0.1)
+        self.assertGreater(float(d_hat[7]), 0.95)   # points towards higher scores
+        self.assertAlmostEqual(float(np.linalg.norm(d_hat)), 1.0, places=5)
+        self.assertGreater(sigma, 0.0)
+
+    def test_svm_fractions_are_independent(self) -> None:
+        rng = np.random.RandomState(6)
+        w = rng.randn(1000, 8)
+        scores = w[:, 0]
+        a, _ = svm_direction(w, scores, top_frac=0.05, bottom_frac=0.3)
+        self.assertGreater(float(a[0]), 0.9)
+        with self.assertRaises(ValueError):
+            svm_direction(w, scores, top_frac=0.0)
+        with self.assertRaises(ValueError):
+            svm_direction(w, scores, top_frac=0.6, bottom_frac=0.6)
+
+    def test_fit_directions_svm(self) -> None:
+        rng = np.random.RandomState(7)
+        w = rng.randn(2000, 6).astype(np.float32)
+        with tempfile.TemporaryDirectory() as tmp:
+            np.save(Path(tmp) / "w.npy", w)
+            (Path(tmp) / "attribute_scores.json").write_text(json.dumps({
+                "prompts": [["a", "b"]], "scores": {"a": w[:, 3].tolist()},
+            }))
+            res = fit_directions(tmp, method="svm", top_frac=0.1, bottom_frac=0.2, svm_c=0.5)
+        self.assertGreater(float(res["directions"][0][3]), 0.9)
+        self.assertEqual(str(res["method"]), "svm")
+        self.assertAlmostEqual(float(res["bottom_frac"]), 0.2, places=5)
+
     def test_fit_rejects_unknown_method(self) -> None:
         with self.assertRaises(ValueError):
-            fit_directions(".", method="svm")
+            fit_directions(".", method="nope")
 
     def test_edit_touches_only_chosen_layers(self) -> None:
         w = torch.zeros(2, 4)

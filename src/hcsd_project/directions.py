@@ -15,6 +15,11 @@ the mean difference. The mean difference of a top group also contains whatever
 co-occurs with the attribute, and removing a confound from it can then push the
 edit the other way (for example bangs turning into ageing). The regression normal
 holds the other directions fixed, which is what the confound removal assumes.
+
+method="svm" fits a linear SVM that separates the top `top_frac` of the scores from
+the bottom `bottom_frac` and uses the normal of its hyperplane as the direction
+(as in InterFaceGAN). The two fractions are independent and `svm_c` sets the margin
+softness.
 """
 
 import json
@@ -63,7 +68,39 @@ def ridge_direction(w, scores, ridge=0.01):
     return d_hat.astype(np.float32), sigma
 
 
-METHODS = ("mean_diff", "ridge")
+def svm_direction(w, scores, top_frac=0.1, bottom_frac=0.1, C=1.0):
+    """Unit normal of a linear SVM separating the top from the bottom of `scores`. Returns (d_hat [D], sigma).
+
+    The top `top_frac` of the latents are the positive class and the bottom `bottom_frac`
+    the negative class, so the normal points towards higher scores. The hyperplane is
+    fitted on those latents only; sigma is the spread of all of `w` along the normal.
+    """
+    from sklearn.svm import LinearSVC   # imported here so the other methods do not need scikit-learn
+
+    w = np.asarray(w, dtype=np.float64)
+    scores = np.asarray(scores)
+    if len(w) != len(scores):
+        raise ValueError(f"w has {len(w)} rows but scores has {len(scores)}")
+    for name, f in (("top_frac", top_frac), ("bottom_frac", bottom_frac)):
+        if not 0 < f < 1:
+            raise ValueError(f"{name} must be in (0, 1), got {f}")
+
+    k_top = max(1, int(round(top_frac * len(scores))))
+    k_bottom = max(1, int(round(bottom_frac * len(scores))))
+    if k_top + k_bottom > len(scores):
+        raise ValueError("top_frac + bottom_frac select more latents than there are")
+    order = np.argsort(scores)
+    x = np.concatenate([w[order[-k_top:]], w[order[:k_bottom]]])
+    y = np.concatenate([np.ones(k_top), np.zeros(k_bottom)])
+
+    svm = LinearSVC(C=C, dual="auto", max_iter=100_000).fit(x, y)
+    normal = svm.coef_[0]
+    d_hat = normal / np.linalg.norm(normal)
+    sigma = float((w @ d_hat).std())
+    return d_hat.astype(np.float32), sigma
+
+
+METHODS = ("mean_diff", "ridge", "svm")
 
 
 def orthogonalize(direction, confounds):
@@ -79,18 +116,26 @@ def orthogonalize(direction, confounds):
     return (resid / np.linalg.norm(resid)).astype(np.float32), kept
 
 
-def fit_directions(out_dir, frac=0.1, confound_scores=None, method="mean_diff", ridge=0.01):
+def fit_directions(out_dir, frac=0.1, confound_scores=None, method="mean_diff", ridge=0.01,
+                   top_frac=None, bottom_frac=None, svm_c=1.0):
     """One direction per prompt pair, from w.npy and attribute_scores.json in `out_dir`.
 
     confound_scores: optional {name: scores [N]} for attributes to keep fixed
     (for example gender and age). Their directions are removed from each attribute.
-    method: "mean_diff" (top `frac` minus bottom `frac`) or "ridge" (regression normal).
+    method: "mean_diff" (top `frac` minus bottom `frac`), "ridge" (regression normal) or
+    "svm" (normal of a linear SVM between the top `top_frac` and bottom `bottom_frac`;
+    both default to `frac`, `svm_c` is the SVM's C).
     The confound directions use the same method as the attributes.
     """
     if method not in METHODS:
         raise ValueError(f"Unknown method '{method}'. Known: {list(METHODS)}")
 
+    top_frac = frac if top_frac is None else top_frac
+    bottom_frac = frac if bottom_frac is None else bottom_frac
+
     def direction(scores):
+        if method == "svm":
+            return svm_direction(w, scores, top_frac, bottom_frac, svm_c)
         if method == "ridge":
             return ridge_direction(w, scores, ridge)
         return mean_diff_direction(w, scores, frac)
@@ -130,6 +175,9 @@ def fit_directions(out_dir, frac=0.1, confound_scores=None, method="mean_diff", 
         "method": np.array(method),
         "frac": np.float32(frac),
         "ridge": np.float32(ridge),
+        "top_frac": np.float32(top_frac),
+        "bottom_frac": np.float32(bottom_frac),
+        "svm_c": np.float32(svm_c),
         "n_latents": np.int64(len(w)),
         "score": np.array(data.get("score", "cos_diff")),
     }
