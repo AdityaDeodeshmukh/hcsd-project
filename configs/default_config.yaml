@@ -65,7 +65,7 @@ run:
   save_grid: true
 
 directions:           # used by `hcsd-project --fit-directions -e <experiment>` (override with --set directions.method=svm)
-  method: ridge       # mean_diff | ridge | svm
+  method: svm       # mean_diff | ridge | svm
   frac: 0.1           # mean_diff: top/bottom fraction. svm: default for top_frac and bottom_frac
   top_frac: null      # svm: fraction of highest-scoring latents (positive class); null = frac
   bottom_frac: null   # svm: fraction of lowest-scoring latents (negative class); null = frac
